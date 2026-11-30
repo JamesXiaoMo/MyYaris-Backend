@@ -273,10 +273,18 @@ def upload_vehicle_telemetry(
     ts = _parse_utc(payload.recorded_at)
     row = _get_or_create_vehicle_state(db, norm_device)
 
+    moving_sample = payload.speed_kmh is not None and payload.speed_kmh > 0.5
     updated_fields: Dict[str, Any] = {}
     for field in OBD_SCALAR_FIELDS:
         val = getattr(payload, field)
         if val is not None:
+            # Ignore moving fuel readings when we already hold a stationary (0 km/h) fuel level
+            if (
+                moving_sample
+                and field in ("fuel_level_liters", "fuel_level_percent")
+                and row.fuel_level_liters is not None
+            ):
+                continue
             setattr(row, field, val)
             updated_fields[field] = val
 
@@ -453,6 +461,7 @@ def get_vehicle_fuel_history(
             ObdTelemetryLog.recorded_at,
             ObdTelemetryLog.fuel_level_liters,
             ObdTelemetryLog.fuel_level_percent,
+            ObdTelemetryLog.speed_kmh,
         )
         .filter(
             ObdTelemetryLog.device_id == norm_device,
@@ -463,11 +472,16 @@ def get_vehicle_fuel_history(
         .all()
     )
 
-    # Bucket into 2-hour windows (JST) and take the median of each bucket to eliminate float slosh
+    # Strictly keep 0 km/h stationary fuel samples (speed_kmh <= 0.5) to eliminate tank slosh.
+    # Legacy rows with speed_kmh IS NULL are only used if a bucket has no 0 km/h samples;
+    # moving samples (speed_kmh > 0.5) are always excluded.
     jst = timezone(timedelta(hours=9))
-    buckets: Dict[str, List[Tuple[datetime, float, float]]] = {}
-    for rec_at, liters, pct in rows:
+    stationary_buckets: Dict[str, List[Tuple[datetime, float, float]]] = {}
+    unknown_speed_buckets: Dict[str, List[Tuple[datetime, float, float]]] = {}
+    for rec_at, liters, pct, speed_kmh in rows:
         if rec_at is None or liters is None or liters < 0 or liters > 45.0:
+            continue
+        if speed_kmh is not None and float(speed_kmh) > 0.5:
             continue
         dt_utc = rec_at if rec_at.tzinfo is not None else rec_at.replace(tzinfo=timezone.utc)
         dt_jst = dt_utc.astimezone(jst)
@@ -478,7 +492,16 @@ def get_vehicle_fuel_history(
             if pct is not None and 0.0 <= pct <= 100.0
             else round(max(0.0, min(100.0, (float(liters) / YARIS_TANK_LITERS) * 100.0)), 1)
         )
-        buckets.setdefault(b_key, []).append((dt_utc, float(liters), eff_pct))
+        if speed_kmh is not None:
+            stationary_buckets.setdefault(b_key, []).append((dt_utc, float(liters), eff_pct))
+        else:
+            unknown_speed_buckets.setdefault(b_key, []).append((dt_utc, float(liters), eff_pct))
+
+    all_bucket_keys = sorted(set(stationary_buckets.keys()) | set(unknown_speed_buckets.keys()))
+    buckets: Dict[str, List[Tuple[datetime, float, float]]] = {
+        k: stationary_buckets[k] if k in stationary_buckets else unknown_speed_buckets[k]
+        for k in all_bucket_keys
+    }
 
     points: List[Dict[str, Any]] = []
     prev_liters: Optional[float] = None
