@@ -132,6 +132,60 @@ def _normalize_spoken_chinese(text: str) -> str:
     return s[:260]
 
 
+def _boost_and_pad_mp3(mp3_bytes: bytes, target_rms: float = 0.28, lead_ms: int = 380, tail_ms: int = 180) -> bytes:
+    """Boosts TTS loudness (~2.5x-3x with smooth soft-limiter) and prepends lead-in silence
+    so CarPlay / Bluetooth audio bridge wake-up never clips the opening syllables."""
+    try:
+        import av
+        import numpy as np
+
+        in_buf = io.BytesIO(mp3_bytes)
+        chunks = []
+        sample_rate = 24000
+        with av.open(in_buf, mode="r") as in_container:
+            in_stream = next((s for s in in_container.streams if s.type == "audio"), None)
+            if in_stream is None:
+                return mp3_bytes
+            sample_rate = in_stream.rate or 24000
+            resampler = av.AudioResampler(format="flt", layout="mono", rate=sample_rate)
+            for frame in in_container.decode(in_stream):
+                for rf in resampler.resample(frame):
+                    arr = rf.to_ndarray().reshape(-1).astype(np.float32)
+                    if arr.size:
+                        chunks.append(arr)
+        if not chunks:
+            return mp3_bytes
+        pcm = np.concatenate(chunks)
+        active = pcm[np.abs(pcm) > 0.015]
+        rms = float(np.sqrt(np.mean(active * active))) if active.size > 64 else float(np.sqrt(np.mean(pcm * pcm)))
+        if rms > 1e-5:
+            gain = max(2.0, min(4.2, target_rms / rms))
+            pcm = pcm * gain
+        # Smooth soft-knee limiter (zero harsh digital clipping)
+        pcm = np.tanh(pcm * 1.15) / np.tanh(1.15)
+        pcm = np.clip(pcm * 0.96, -0.98, 0.98)
+        lead = np.zeros(int(sample_rate * lead_ms / 1000), dtype=np.float32)
+        tail = np.zeros(int(sample_rate * tail_ms / 1000), dtype=np.float32)
+        padded = np.concatenate([lead, pcm, tail])
+        int16 = (padded * 32767.0).astype(np.int16)
+
+        out_buf = io.BytesIO()
+        with av.open(out_buf, mode="w", format="mp3") as out_container:
+            out_stream = out_container.add_stream("libmp3lame", rate=sample_rate)
+            out_stream.bit_rate = 128000
+            frame = av.AudioFrame.from_ndarray(int16.reshape(1, -1), format="s16", layout="mono")
+            frame.sample_rate = sample_rate
+            for pkt in out_stream.encode(frame):
+                out_container.mux(pkt)
+            for pkt in out_stream.encode(None):
+                out_container.mux(pkt)
+        out = out_buf.getvalue()
+        return out if len(out) > 512 else mp3_bytes
+    except Exception as exc:
+        logger.debug("TTS post-processing skipped: %s", exc)
+        return mp3_bytes
+
+
 async def _synthesize_chinese_tts(text: str) -> Optional[str]:
     clean = _normalize_spoken_chinese(text)
     if not clean:
@@ -179,6 +233,7 @@ async def _synthesize_chinese_tts(text: str) -> Optional[str]:
         audio_bytes = await asyncio.wait_for(_run_edge(), timeout=6.0)
         if not audio_bytes:
             return None
+        audio_bytes = _boost_and_pad_mp3(audio_bytes)
         url = _store_tts_clip(audio_bytes)
         _TTS_TEXT_CACHE[clean] = (now, url)
         while len(_TTS_TEXT_CACHE) > 64:
