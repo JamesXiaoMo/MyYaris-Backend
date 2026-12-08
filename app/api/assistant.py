@@ -573,7 +573,7 @@ async def _dispatch_music_search_and_play(
             if existing_idx is not None:
                 target_idx = existing_idx
             else:
-                cur_idx = int(car_row.queue_index or 0)
+                cur_idx = int(car_row.current_index or 0)
                 insert_pos = min(max(cur_idx + 1, 0), len(dj_sess.queue))
                 dj_sess.queue.insert(insert_pos, first)
                 target_idx = insert_pos

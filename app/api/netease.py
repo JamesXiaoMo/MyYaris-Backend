@@ -644,6 +644,9 @@ async def _get_cached_song_url(song_id: int, level: str) -> dict:
     return url_info
 
 
+_PREFETCH_MIN_RANGE_BYTES = 256 * 1024
+
+
 async def _prefetch_song_to_ssd(song_id: int, level: str = "exhigh") -> None:
     if song_id <= 0 or song_id in _prefetch_inflight:
         return
@@ -770,9 +773,6 @@ async def stream_netease_audio(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Audio stream not available for song {song_id} (VIP copyright or unavailable)",
         )
-    if request.method == "GET" and range is not None:
-        background_tasks.add_task(_prefetch_song_to_ssd, song_id, effective_level)
-
     known_size = int(url_info.get("size_bytes") or url_info.get("size") or 0)
 
     try:
@@ -783,6 +783,25 @@ async def stream_netease_audio(
             status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
             headers={"Content-Range": f"bytes */{cr_total}", "Accept-Ranges": "bytes"},
         )
+
+    # Only real playback reads (open-ended `bytes=N-` or large explicit windows) warm the SSD
+    # cache. Short probes such as bytes=0-1 / 0-0 / 0-1023 must never trigger a full-song
+    # download, and the Range must be validated before anything is queued.
+    if request.method == "GET" and range_spec is not None:
+        kind, r_start, r_end = range_spec
+        start_in_bounds = r_start is not None and (
+            r_start == 0 or (known_size > 0 and r_start < known_size)
+        )
+        is_playback_read = start_in_bounds and (
+            kind == "open"
+            or (
+                kind == "explicit"
+                and r_end is not None
+                and (r_end - r_start + 1) >= _PREFETCH_MIN_RANGE_BYTES
+            )
+        )
+        if is_playback_read:
+            background_tasks.add_task(_prefetch_song_to_ssd, song_id, effective_level)
 
     metadata = {
         "title": f"Netease Track {song_id}",
