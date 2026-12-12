@@ -7,7 +7,7 @@ import secrets
 import threading
 import urllib.parse
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 
 from argon2 import PasswordHasher
@@ -383,9 +383,17 @@ class AuthService:
         if not user:
             return None
 
-        # Update last_active_at periodically
-        session.last_active_at = now
-        db.commit()
+        # Keep request-heavy streams and polling off the SQLite write path.
+        last_active = session.last_active_at
+        if last_active.tzinfo is None:
+            last_active = last_active.replace(tzinfo=timezone.utc)
+        if now - last_active >= timedelta(minutes=5):
+            db.query(UserSession).filter(
+                UserSession.session_id == session.session_id,
+                UserSession.last_active_at <= now - timedelta(minutes=5),
+                UserSession.is_revoked.is_(False),
+            ).update({"last_active_at": now}, synchronize_session=False)
+            db.commit()
         return user, session
 
     def revoke_session(self, db: Session, session_id: str) -> bool:

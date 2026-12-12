@@ -614,20 +614,8 @@ async def trigger_dj_sfx(
     token: str = Depends(_extract_token),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    sess = dj_store.validate(token)
-    cmd = MusicCommandRequest(
-        device_id=sess.device_id,
-        action="play_sfx",
-        params=MusicCommandParams(
-            sfx_id=req.sfx_id,
-            sfx_url=f"/api/v1/dj/sfx/{req.sfx_id}.wav",
-            title=_SFX_CATALOG.get(req.sfx_id, req.sfx_id),
-        ),
-    )
-    await process_and_dispatch_music_command(
-        cmd, _guest_car_user(sess.device_id), db, target_device=sess.device_id, source_channel="dj_web"
-    )
-    return {"ok": True, "sfx_id": req.sfx_id, "label": _SFX_CATALOG.get(req.sfx_id, req.sfx_id)}
+    dj_store.validate(token)
+    raise HTTPException(status_code=410, detail="Guest DJ sound effects are retired")
 
 
 _DJ_HTML = """<!doctype html>
@@ -677,12 +665,6 @@ _DJ_HTML = """<!doctype html>
   .search-wrap input{flex:1;border:none;outline:none;font-size:15px;background:transparent;color:var(--ink);min-width:0;}
   .search-btn{border:none;background:var(--blue);color:#fff;font-weight:700;font-size:14px;padding:9px 18px;border-radius:999px;cursor:pointer;flex-shrink:0;}
   .search-btn:disabled{opacity:.55;}
-  .sfx-card{background:var(--paper);border:1px solid var(--line);border-radius:20px;padding:12px 14px;margin-bottom:14px;}
-  .sfx-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:13.5px;font-weight:800;}
-  .sfx-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;}
-  .sfx-btn{border:1px solid var(--line);background:var(--canvas);color:var(--ink);border-radius:14px;padding:9px 4px;font-size:12px;font-weight:700;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px;transition:transform .1s,background .15s;}
-  .sfx-btn:active{transform:scale(.93);background:var(--peri);color:var(--blue);}
-  .sfx-ico{font-size:18px;line-height:1.1;}
   .card{background:var(--paper);border:1px solid var(--line);border-radius:22px;padding:14px;}
   .card-title{font-size:16px;font-weight:800;margin:0 0 10px;}
   .row{display:flex;align-items:center;gap:11px;padding:10px 0;border-top:1px solid #F1EFE9;}
@@ -733,19 +715,7 @@ _DJ_HTML = """<!doctype html>
     </div>
   </div>
 
-  <div class="sfx-card">
-    <div class="sfx-head"><span>车机氛围音效板</span><span style="font-size:11.5px;color:var(--muted);font-weight:600">点击即在车内叠加播放</span></div>
-    <div class="sfx-grid">
-      <button class="sfx-btn" type="button" onclick="playSfx('applause','鼓掌')"><span class="sfx-ico">👏</span><span>鼓掌</span></button>
-      <button class="sfx-btn" type="button" onclick="playSfx('airhorn','DJ气笛')"><span class="sfx-ico">📯</span><span>DJ气笛</span></button>
-      <button class="sfx-btn" type="button" onclick="playSfx('cheer','欢呼')"><span class="sfx-ico">🎉</span><span>欢呼</span></button>
-      <button class="sfx-btn" type="button" onclick="playSfx('scratch','搓碟')"><span class="sfx-ico">💿</span><span>搓碟</span></button>
-      <button class="sfx-btn" type="button" onclick="playSfx('rimshot','梗点')"><span class="sfx-ico">🥁</span><span>梗点</span></button>
-      <button class="sfx-btn" type="button" onclick="playSfx('drumroll','鼓点')"><span class="sfx-ico">⚡</span><span>鼓点</span></button>
-      <button class="sfx-btn" type="button" onclick="playSfx('laugh','笑声')"><span class="sfx-ico">😂</span><span>笑声</span></button>
-      <button class="sfx-btn" type="button" onclick="playSfx('ding','叮咚')"><span class="sfx-ico">✨</span><span>叮咚</span></button>
-    </div>
-  </div>
+
 
   <form id="sf" class="search-wrap">
     <input id="kw" type="search" placeholder="搜索网易云歌曲、歌手…" autocomplete="off" />
@@ -852,12 +822,7 @@ document.getElementById("dockHead").onclick = ()=>{
   document.getElementById("qArrow").textContent = open ? "▼" : "▲";
 };
 
-window.playSfx = async (id, label)=>{
-  try{
-    await api("/api/v1/dj/sfx", {method:"POST", body:JSON.stringify({sfx_id: id})});
-    toast(`已发送音效：${label}`);
-  }catch(e){ toast(e.message); }
-};
+
 
 let lastTracks = [];
 window.pick = async (idx, mode)=>{

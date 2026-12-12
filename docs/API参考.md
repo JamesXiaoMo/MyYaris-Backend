@@ -334,7 +334,9 @@ queued (入库待发) -> sent (WS/HTTP派发) -> received (车机已接单) -> a
 ## 七、 本地曲库与媒体流服务 (HTTP Range)
 
 ### 7.1 本地媒体扫描与检索
-- **触发目录扫描**：`POST /api/v1/music/scan`（扫描 `DATA_DIR/media` 下本地音频）
+曲库列表、详情和音频流需要 Owner、兼容手机凭据或车机凭据，支持 Bearer 请求头。扫描需要管理员或兼容手机凭据，目录限于服务端配置的 `LOCAL_TRACKS_DIR`。
+
+- **触发目录扫描**：`POST /api/v1/music/scan`（扫描 `LOCAL_TRACKS_DIR` 下本地音频）
 - **曲库列表**：`GET /api/v1/music/tracks`（支持分页、搜索）
 - **音轨详情**：`GET /api/v1/music/tracks/{track_id}`
 

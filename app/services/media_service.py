@@ -234,7 +234,7 @@ def scan_local_tracks(
     for root, _, files in os.walk(target_path):
         for f in files:
             file_path = Path(root) / f
-            if file_path.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS:
+            if file_path.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS and not file_path.is_symlink():
                 scanned_count += 1
                 track_id = generate_track_id(file_path)
                 meta = extract_audio_metadata(file_path)

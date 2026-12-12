@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.api.auth import get_current_user, require_car_or_admin
 from app.repositories.database import get_db
-from app.repositories.models import Trip, TripPoint
+from app.repositories.models import Trip, TripPoint, TripUploadAlias
 from app.schemas.auth import AuthenticatedUser
 from app.services.device_service import is_same_device, resolve_car_device_id
 
@@ -170,8 +170,6 @@ def upload_trip_points(
         )
 
     trip_id = (payload.trip_id or "").strip() or f"trip_{uuid.uuid4().hex[:16]}"
-    trip = db.query(Trip).filter(Trip.trip_id == trip_id).first()
-
     parsed_points = []
     for p in payload.points:
         if p.latitude == 0.0 and p.longitude == 0.0:
@@ -186,6 +184,14 @@ def upload_trip_points(
         raise HTTPException(status_code=422, detail="No valid GPS coordinates in batch")
 
     parsed_points.sort(key=lambda item: item[0])
+
+    # Serialize the SQLite read/deduplicate/write cycle, including the first batch of a trip.
+    connection = db.connection()
+    if connection.dialect.name == "sqlite":
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+    alias = db.get(TripUploadAlias, (norm_device, trip_id))
+    trip = db.get(Trip, alias.trip_id if alias is not None else trip_id)
 
     # Always keep the vehicle's last known parking spot synchronized with the latest GPS point
     last_ts, last_pt = parsed_points[-1]
@@ -206,8 +212,11 @@ def upload_trip_points(
         if recent is not None and recent.ended_at is not None:
             recent_end = _parse_utc(_iso_utc(recent.ended_at))
             gap_sec = (first_ts - recent_end).total_seconds()
-            if -60.0 <= gap_sec <= 15 * 60.0:
+            if -60.0 <= gap_sec < 15 * 60.0:
                 trip = recent
+                db.add(TripUploadAlias(
+                    device_id=norm_device, client_trip_id=trip_id, trip_id=recent.trip_id
+                ))
 
         if trip is None:
             trip = Trip(
@@ -247,6 +256,8 @@ def upload_trip_points(
     prev_lon = trip.end_lon if trip.point_count > 0 else None
     added_distance = 0.0
     accepted_count = 0
+    rebuild_summary = False
+    previous_end = _parse_utc(_iso_utc(trip.ended_at)) if trip.point_count else None
 
     for ts, p in parsed_points:
         ts_key = _iso_utc(ts)
@@ -254,6 +265,7 @@ def upload_trip_points(
             continue
         existing_ts_set.add(ts_key)
         accepted_count += 1
+        rebuild_summary = rebuild_summary or (previous_end is not None and ts < previous_end)
         if prev_lat is not None and prev_lon is not None:
             seg = _haversine_km(prev_lat, prev_lon, p.latitude, p.longitude)
             # Ignore stationary GPS jitter (<5m) and impossible teleport jumps (>50km per 10s sample)
@@ -286,6 +298,25 @@ def upload_trip_points(
     trip.point_count = (trip.point_count or 0) + accepted_count
     trip.distance_km = float(trip.distance_km or 0.0) + added_distance
 
+    if rebuild_summary:
+        db.flush()
+        ordered = (
+            db.query(TripPoint)
+            .filter(TripPoint.trip_id == trip.trip_id)
+            .order_by(TripPoint.recorded_at, TripPoint.id)
+            .all()
+        )
+        trip.started_at, trip.ended_at = ordered[0].recorded_at, ordered[-1].recorded_at
+        trip.start_lat, trip.start_lon = ordered[0].latitude, ordered[0].longitude
+        trip.end_lat, trip.end_lon = ordered[-1].latitude, ordered[-1].longitude
+        trip.distance_km = sum(
+            segment
+            for previous, current in zip(ordered, ordered[1:])
+            if 0.005 <= (segment := _haversine_km(
+                previous.latitude, previous.longitude, current.latitude, current.longitude
+            )) <= 50.0
+        )
+
     # Prune older finished stationary trips (< 1 km/h average speed) for this device
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=15)
     stale_candidates = (
@@ -303,7 +334,7 @@ def upload_trip_points(
 
     return TripPointsUploadResponse(
         trip_id=trip.trip_id,
-        accepted=len(parsed_points),
+        accepted=accepted_count,
         point_count=trip.point_count,
         distance_km=round(float(trip.distance_km or 0.0), 3),
     )

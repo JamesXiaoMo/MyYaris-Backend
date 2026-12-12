@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from app.config import settings
 from app.repositories.models import MediaTrack
 from app.services.media_service import (
     extract_audio_metadata,
@@ -72,8 +73,16 @@ def test_metadata_and_id_extraction(tmp_path):
     assert meta["duration_ms"] > 0
 
 
-def test_media_scan_and_listing_api(client: TestClient, db_session, tmp_path):
+def test_media_scan_and_listing_api(client: TestClient, db_session, tmp_path, monkeypatch, admin_headers):
     music_dir = tmp_path / "music_repo"
+    monkeypatch.setattr(settings, "LOCAL_TRACKS_DIR", str(music_dir))
+    assert client.post("/api/v1/music/scan").status_code == 401
+    assert client.get("/api/v1/music/tracks").status_code == 401
+    assert client.head("/api/v1/music/stream/missing").status_code == 401
+    assert client.post("/api/v1/music/scan", params={"scan_dir": str(tmp_path / "outside")},
+                       headers=admin_headers).status_code == 403
+    assert not (tmp_path / "outside").exists()
+    client.headers.update(admin_headers)
     create_dummy_wav(music_dir / "track_alpha.wav", duration_seconds=1.5)
     create_dummy_wav(music_dir / "subdir" / "track_beta.wav", duration_seconds=2.5)
 
@@ -120,8 +129,12 @@ def test_media_scan_and_listing_api(client: TestClient, db_session, tmp_path):
     assert err_res.status_code == 404
 
 
-def test_http_206_streaming_playback(client: TestClient, db_session, tmp_path):
+def test_http_206_streaming_playback(client: TestClient, db_session, tmp_path, monkeypatch, admin_headers):
     music_dir = tmp_path / "stream_repo"
+    monkeypatch.setattr(settings, "LOCAL_TRACKS_DIR", str(music_dir))
+    client.headers.update(admin_headers)
+    db_session.query(MediaTrack).filter(MediaTrack.source == "local_repo").delete()
+    db_session.commit()
     test_file = music_dir / "streaming_sample.wav"
     create_dummy_wav(test_file, duration_seconds=1.0)
     full_content = test_file.read_bytes()
@@ -141,7 +154,7 @@ def test_http_206_streaming_playback(client: TestClient, db_session, tmp_path):
     # --- Test 2: HTTP 206 Partial Content (Prefix bytes 0-1023) ---
     res_206_start = client.get(
         f"/api/v1/music/stream/{track_id}",
-        headers={"Range": "bytes=0-1023"},
+        headers={**admin_headers, "Range": "bytes=0-1023"},
     )
     assert res_206_start.status_code == 206
     assert res_206_start.headers["Accept-Ranges"] == "bytes"
@@ -152,7 +165,7 @@ def test_http_206_streaming_playback(client: TestClient, db_session, tmp_path):
     # --- Test 3: HTTP 206 Partial Content (Middle chunk bytes 1024-2047) ---
     res_206_mid = client.get(
         f"/api/v1/music/stream/{track_id}",
-        headers={"Range": "bytes=1024-2047"},
+        headers={**admin_headers, "Range": "bytes=1024-2047"},
     )
     assert res_206_mid.status_code == 206
     assert res_206_mid.headers["Content-Range"] == f"bytes 1024-2047/{file_size}"
@@ -162,7 +175,7 @@ def test_http_206_streaming_playback(client: TestClient, db_session, tmp_path):
     # --- Test 4: HTTP 206 Range open-ended (bytes 2048-) ---
     res_206_tail = client.get(
         f"/api/v1/music/stream/{track_id}",
-        headers={"Range": "bytes=2048-"},
+        headers={**admin_headers, "Range": "bytes=2048-"},
     )
     assert res_206_tail.status_code == 206
     assert res_206_tail.headers["Content-Range"] == f"bytes 2048-{file_size - 1}/{file_size}"
@@ -171,7 +184,7 @@ def test_http_206_streaming_playback(client: TestClient, db_session, tmp_path):
     # --- Test 5: HTTP 206 Suffix range (bytes=-500) ---
     res_206_suffix = client.get(
         f"/api/v1/music/stream/{track_id}",
-        headers={"Range": "bytes=-500"},
+        headers={**admin_headers, "Range": "bytes=-500"},
     )
     assert res_206_suffix.status_code == 206
     assert res_206_suffix.headers["Content-Range"] == f"bytes {file_size - 500}-{file_size - 1}/{file_size}"
@@ -180,7 +193,7 @@ def test_http_206_streaming_playback(client: TestClient, db_session, tmp_path):
     # --- Test 6: HTTP 416 Range Not Satisfiable (Out of bounds) ---
     res_416 = client.get(
         f"/api/v1/music/stream/{track_id}",
-        headers={"Range": f"bytes={file_size + 1000}-"},
+        headers={**admin_headers, "Range": f"bytes={file_size + 1000}-"},
     )
     assert res_416.status_code == 416
     assert res_416.headers["Content-Range"] == f"bytes */{file_size}"

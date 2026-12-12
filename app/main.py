@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.assistant import router as assistant_router
@@ -32,6 +33,13 @@ async def lifespan(app: FastAPI):
     from app.services.control_service import command_queue_manager
     with SessionLocal() as db:
         await command_queue_manager.recover_from_db(db)
+        if settings.OBD_TELEMETRY_RETENTION_DAYS:
+            from app.repositories.models import ObdTelemetryLog, utc_now
+            cutoff = utc_now() - timedelta(days=settings.OBD_TELEMETRY_RETENTION_DAYS)
+            db.query(ObdTelemetryLog).filter(ObdTelemetryLog.recorded_at < cutoff).delete(
+                synchronize_session=False
+            )
+            db.commit()
     yield
     # Shutdown actions
     clean_stale_audio_files()

@@ -1017,12 +1017,12 @@ class CacheManager:
                         db.close()
             except Exception as e:
                 logger.error(f"Error during tee streaming for song {song_id}: {type(e).__name__}")
-                if tmp_path.exists():
-                    try:
-                        tmp_path.unlink()
-                    except OSError:
-                        pass
                 raise
+            finally:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("Could not remove temporary audio for song %s", song_id)
 
     async def cache_track_background(
         self,

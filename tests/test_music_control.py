@@ -182,3 +182,50 @@ def test_websocket_broadcast_and_dispatch(client):
             assert broadcast_msg["type"] == "status_update"
             assert broadcast_msg["data"]["playback_state"] == "paused"
             assert broadcast_msg["data"]["position_ms"] == 64000
+
+
+def test_music_websocket_keeps_session_after_invalid_frame(client, car_headers):
+    with client.websocket_connect("/api/v1/ws/music?client_type=car", headers=car_headers) as ws:
+        ws.send_text("{bad")
+        for _ in range(5):
+            frame = ws.receive_json()
+            if frame.get("code") == "INVALID_FRAME":
+                break
+        assert frame.get("code") == "INVALID_FRAME"
+        ws.send_json({"type": "status_update", "data": {"position_ms": "invalid"}})
+        assert ws.receive_json()["code"] == "INVALID_STATUS"
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json()["type"] == "pong"
+
+
+def test_music_poll_retries_unacknowledged_delivery_and_retains_overflow(client, db_session):
+    import asyncio
+    from datetime import timedelta
+    from app.repositories.models import MusicCommand, utc_now
+    from app.services.control_service import MusicCommandQueueManager
+
+    device = "poll-retry-test"
+    now = utc_now()
+    manager = MusicCommandQueueManager()
+
+    async def check():
+        for index in range(51):
+            command = {"command_id": f"retry-{index}", "action": "pause"}
+            db_session.add(MusicCommand(
+                **command, device_id=device, created_at=now + timedelta(milliseconds=index),
+                expires_at=now + timedelta(minutes=2),
+            ))
+            await manager.enqueue_command(device, command)
+        db_session.commit()
+        first = await manager.get_next_command(device, db=db_session)
+        assert first["command_id"] == "retry-0"
+        for index in range(1, 51):
+            result = await manager.get_next_command(device, db=db_session)
+            assert result["command_id"] == f"retry-{index}"
+            manager.mark_acknowledged(result["command_id"])
+        assert await manager.get_next_command(device, db=db_session) is None
+        manager._retry_after["retry-0"] = now
+        retried = await manager.get_next_command(device, db=db_session)
+        assert retried["command_id"] == first["command_id"]
+
+    asyncio.run(check())

@@ -1,3 +1,4 @@
+import hmac
 import os
 from pathlib import Path
 import secrets
@@ -88,7 +89,7 @@ def verify_token_string(token: Optional[str], db: Optional[Session] = None) -> A
 
         # 2. Fallback to pre-shared tokens (if enabled)
         if settings.ENABLE_LEGACY_TOKEN_AUTH:
-            if settings.ADMIN_TOKEN and raw_token == settings.ADMIN_TOKEN:
+            if settings.ADMIN_TOKEN and hmac.compare_digest(raw_token.encode(), settings.ADMIN_TOKEN.encode()):
                 primary_admin = (
                     db.query(User)
                     .filter(User.role == "admin", User.is_active == True)
@@ -116,7 +117,7 @@ def verify_token_string(token: Optional[str], db: Optional[Session] = None) -> A
 
     # 3. Remaining pre-shared device tokens (if enabled)
     if settings.ENABLE_LEGACY_TOKEN_AUTH:
-        if settings.PHONE_TOKEN and raw_token == settings.PHONE_TOKEN:
+        if settings.PHONE_TOKEN and hmac.compare_digest(raw_token.encode(), settings.PHONE_TOKEN.encode()):
             return AuthenticatedUser(
                 identity="phone_client",
                 role="phone",
@@ -124,7 +125,7 @@ def verify_token_string(token: Optional[str], db: Optional[Session] = None) -> A
                 has_device_control=True,
             )
 
-        if settings.CAR_TOKEN and raw_token == settings.CAR_TOKEN:
+        if settings.CAR_TOKEN and hmac.compare_digest(raw_token.encode(), settings.CAR_TOKEN.encode()):
             return AuthenticatedUser(
                 identity="car_client",
                 role="car",
@@ -269,7 +270,7 @@ def require_legacy_admin(
         else:
             token_candidate = raw
 
-    if not token_candidate or token_candidate != settings.ADMIN_TOKEN:
+    if not token_candidate or not hmac.compare_digest(token_candidate.encode(), settings.ADMIN_TOKEN.encode()):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Unauthorized: Valid legacy ADMIN_TOKEN is required to bootstrap initial administrator.",

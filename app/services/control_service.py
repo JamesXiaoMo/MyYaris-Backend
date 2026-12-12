@@ -196,7 +196,7 @@ class MusicCommandQueueManager:
         self._queues: Dict[str, asyncio.Queue] = {}
         self._acknowledged_command_ids: collections.OrderedDict = collections.OrderedDict()
         self._enqueued_command_ids: set = set()
-        self._recovered_devices: set = set()
+        self._retry_after: Dict[str, datetime] = {}
         self._lock = asyncio.Lock()
 
     def mark_acknowledged(self, command_id: str):
@@ -204,6 +204,7 @@ class MusicCommandQueueManager:
             return
         self._acknowledged_command_ids[command_id] = True
         self._enqueued_command_ids.discard(command_id)
+        self._retry_after.pop(command_id, None)
         while len(self._acknowledged_command_ids) > 1000:
             self._acknowledged_command_ids.popitem(last=False)
 
@@ -222,7 +223,7 @@ class MusicCommandQueueManager:
         self._queues.clear()
         self._acknowledged_command_ids.clear()
         self._enqueued_command_ids.clear()
-        self._recovered_devices.clear()
+        self._retry_after.clear()
 
     async def recover_from_db(self, db: Session, device_id: Optional[str] = None):
         """
@@ -251,18 +252,18 @@ class MusicCommandQueueManager:
             if device_id:
                 norm_dev = resolve_car_device_id(device_id)
                 query = query.filter(MusicCommand.device_id == norm_dev)
-                self._recovered_devices.add(norm_dev)
-            else:
-                self._recovered_devices.add("__all__")
 
             pending_rows = query.all()
             for row in pending_rows:
                 if _is_expired(row.expires_at):
                     row.status = "expired"
+                    self._retry_after.pop(row.command_id, None)
                     continue
                 if row.command_id in self._acknowledged_command_ids:
                     continue
                 if row.command_id in self._enqueued_command_ids:
+                    continue
+                if self._retry_after.get(row.command_id, utc_now()) > utc_now():
                     continue
 
                 params_dict = json.loads(row.params_json) if row.params_json else {}
@@ -298,13 +299,9 @@ class MusicCommandQueueManager:
 
         queue = await self._get_or_create_queue(device_id)
         if queue.full():
-            try:
-                evicted = queue.get_nowait()  # Evict oldest unconsumed command to maintain bound
-                if isinstance(evicted, dict) and evicted.get("command_id"):
-                    self._enqueued_command_ids.discard(evicted.get("command_id"))
-            except asyncio.QueueEmpty:
-                pass
-        await queue.put(command)
+            # Already persisted by the dispatcher. Recover it when the backlog drains.
+            return
+        queue.put_nowait(command)
         if cmd_id:
             self._enqueued_command_ids.add(cmd_id)
 
@@ -317,13 +314,13 @@ class MusicCommandQueueManager:
         """
         Polls the next pending, unacknowledged, unexpired command.
         Skips commands that have already been acknowledged or expired.
-        Automatically recovers from SQLite if this device has not been recovered yet.
+        Refills from SQLite when the bounded in-memory queue drains.
         """
         norm_dev = resolve_car_device_id(device_id)
-        if db is not None and norm_dev not in self._recovered_devices and "__all__" not in self._recovered_devices:
+        queue = await self._get_or_create_queue(norm_dev)
+        if db is not None and queue.empty():
             await self.recover_from_db(db, device_id=norm_dev)
 
-        queue = await self._get_or_create_queue(norm_dev)
         start_time = asyncio.get_event_loop().time()
         remaining = float(timeout_seconds) if timeout_seconds and timeout_seconds > 0 else 0.0
 
@@ -395,6 +392,8 @@ class MusicCommandQueueManager:
                     else:
                         return None
 
+            if cmd_id and db is not None:
+                self._retry_after[cmd_id] = utc_now() + timedelta(seconds=8)
             return cmd
 
 

@@ -665,12 +665,7 @@ async def _prefetch_song_to_ssd(song_id: int, level: str = "exhigh") -> None:
             "type": url_info.get("type", "mp3"),
             "bitrate_kbps": (url_info.get("br") or 320000) // 1000,
         }
-        tee_gen = cache_manager.tee_stream_and_cache(song_id, cdn_url, metadata, SessionLocal)
-        try:
-            async for _ in tee_gen:
-                pass
-        finally:
-            await tee_gen.aclose()
+        await cache_manager.cache_track_background(song_id, cdn_url, metadata, SessionLocal)
     except Exception:
         pass
     finally:

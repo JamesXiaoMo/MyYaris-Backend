@@ -7,7 +7,10 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.api.auth import require_admin_or_legacy_phone, require_owner_or_car, verify_csrf
+from app.config import settings
 from app.repositories.database import get_db
+from app.schemas.auth import AuthenticatedUser
 from app.repositories.models import MediaTrack
 from app.schemas.music import ScanResultResponse, TrackListResponse, TrackResponse
 from app.services.media_service import (
@@ -25,11 +28,18 @@ router = APIRouter(prefix="/api/v1/music", tags=["Music & Media Streaming"])
 
 @router.post("/scan", response_model=ScanResultResponse)
 def trigger_media_scan(
+    request: Request,
     scan_dir: Optional[str] = Query(None, description="Optional custom directory to scan"),
     db: Session = Depends(get_db),
+    user: AuthenticatedUser = Depends(require_admin_or_legacy_phone),
 ):
     """Scan local media directory and index audio files into database."""
-    res = scan_local_tracks(db, scan_dir=scan_dir)
+    verify_csrf(request, user)
+    root = Path(settings.LOCAL_TRACKS_DIR).resolve()
+    target = Path(scan_dir).resolve() if scan_dir else root
+    if not target.is_relative_to(root):
+        raise HTTPException(status_code=403, detail="Scan directory is outside the configured music library")
+    res = scan_local_tracks(db, scan_dir=str(target))
     return ScanResultResponse(**res)
 
 
@@ -43,6 +53,7 @@ def list_tracks(
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
+    _user: AuthenticatedUser = Depends(require_owner_or_car),
 ):
     """List indexed music tracks with filtering and pagination."""
     query = db.query(MediaTrack)
@@ -146,6 +157,7 @@ async def get_track_detail(
     track_id: str,
     request: Request,
     db: Session = Depends(get_db),
+    _user: AuthenticatedUser = Depends(require_owner_or_car),
 ):
     """Get metadata details of a single track, auto-enriching placeholder NetEase entries."""
     track = db.query(MediaTrack).filter(MediaTrack.track_id == track_id).first()
@@ -218,8 +230,8 @@ async def stream_audio_track(
     track_id: str,
     request: Request,
     range: Optional[str] = Header(None, alias="Range"),
-    token: Optional[str] = Query(None, description="Optional authentication token"),
     db: Session = Depends(get_db),
+    _user: AuthenticatedUser = Depends(require_owner_or_car),
 ):
     """
     Stream audio track supporting HTTP 206 Partial Content Range requests and HEAD probing.
@@ -229,7 +241,9 @@ async def stream_audio_track(
     if not track:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Track not found")
 
-    file_path = Path(track.file_path)
+    file_path = Path(track.file_path).resolve()
+    if track.source == "local_repo" and not file_path.is_relative_to(Path(settings.LOCAL_TRACKS_DIR).resolve()):
+        raise HTTPException(status_code=404, detail="Track not found")
     if not file_path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

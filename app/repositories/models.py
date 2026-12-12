@@ -402,6 +402,16 @@ class Trip(Base):
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
 
 
+class TripUploadAlias(Base):
+    """Keep client trip IDs stable after the server merges adjacent trips."""
+
+    __tablename__ = "trip_upload_aliases"
+
+    device_id = Column(String(64), primary_key=True)
+    client_trip_id = Column(String(64), primary_key=True)
+    trip_id = Column(String(64), ForeignKey("trips.trip_id", ondelete="CASCADE"), nullable=False)
+
+
 class TripPoint(Base):
     """Individual GPS sample recorded every ~10 seconds during a trip."""
 

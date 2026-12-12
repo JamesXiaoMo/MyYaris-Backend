@@ -107,3 +107,8 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 - 推荐使用 Linux `systemd` 托管服务并配合 `Tailscale Serve` 仅在私有 Tailnet 内暴露 HTTPS。
 - 严禁将 `.env`、数据库文件（`*.db`）、网易云 Cookie、密码、缓存音频或运行日志提交至 Git。
 - 网易云音乐接口依赖第三方自部署实现，可播放性受账号登录状态、版权与网络条件影响；天气简报依赖 Open-Meteo 公共接口（超时自动跳过，不影响核心播报）。
+
+
+### OBD 历史保留期限
+
+可在服务端环境配置 `OBD_TELEMETRY_RETENTION_DAYS`，例如设为 `180`。每次后端启动时清理超过保留期限的 OBD 历史采样。默认 `0`，保留已有历史。车况快照、停车位置与 GPS 行程使用独立的数据表。

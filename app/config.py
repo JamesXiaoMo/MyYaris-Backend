@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,6 +24,7 @@ class Settings(BaseSettings):
 
     # Database
     DATABASE_URL: str = ""
+    OBD_TELEMETRY_RETENTION_DAYS: int = Field(default=0, ge=0)
 
     # Audio handling
     AUDIO_TEMP_DIR: str = ""

@@ -96,3 +96,68 @@ def test_trip_upload_rejects_other_device_for_car_token(client, car_headers):
         },
     )
     assert r.status_code == 403
+
+
+def test_merged_batch_replay_and_late_point_preserve_summary(client, car_headers, admin_headers):
+    start = datetime.now(timezone.utc) - timedelta(hours=1)
+
+    def sample(seconds, offset):
+        return {
+            "recorded_at": (start + timedelta(seconds=seconds)).isoformat(),
+            "latitude": 10 + offset,
+            "longitude": 15,
+        }
+
+    def upload(trip_id, points):
+        result = client.post("/api/v1/trips/points", headers=car_headers,
+                             json={"trip_id": trip_id, "points": points})
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    root_id = "trip_audit_canonical"
+    upload(root_id, [sample(0, 0), sample(10, .001)])
+    batch = [sample(20, .002), sample(110, .003)]
+    merged = upload("trip_audit_alias", batch)
+    assert merged["trip_id"] == root_id
+    replay = upload("trip_audit_alias", batch)
+    assert replay["trip_id"] == root_id
+    assert replay["point_count"] == 4
+    assert replay["accepted"] == 0
+
+    late = upload(root_id, [sample(5, .0005)])
+    assert late["point_count"] == 5
+    assert late["distance_km"] == merged["distance_km"]
+    detail = client.get(f"/api/v1/trips/{root_id}", headers=admin_headers).json()
+    assert detail["end_lat"] == detail["points"][-1]["latitude"] == 10.003
+
+
+def test_parked_fuel_history_requires_a_fuel_measurement(client, car_headers, admin_headers, db_session):
+    from app.config import settings
+    from app.repositories.models import ObdTelemetryLog
+
+    device = settings.DEFAULT_CAR_DEVICE_ID
+    db_session.query(ObdTelemetryLog).filter(ObdTelemetryLog.device_id == device).delete()
+    db_session.commit()
+    start = datetime.now(timezone.utc) - timedelta(minutes=1)
+
+    def telemetry(seconds, speed, **fields):
+        result = client.post("/api/v1/vehicle/telemetry", headers=car_headers, json={
+            "device_id": device, "speed_kmh": speed,
+            "recorded_at": (start + timedelta(seconds=seconds)).isoformat(), **fields,
+        })
+        assert result.status_code == 200, result.text
+
+    def history():
+        result = client.get("/api/v1/vehicle/fuel-history", headers=admin_headers,
+                            params={"device_id": device})
+        assert result.status_code == 200, result.text
+        return result.json()["items"]
+
+    telemetry(0, 45, fuel_level_liters=16)
+    telemetry(10, 0)
+    telemetry(20, 0)
+    assert history() == []
+    telemetry(30, 0, fuel_level_liters=14)
+    assert len(history()) == 1
+    assert history()[0]["fuel_level_liters"] == 14
+    assert history()[0]["sample_count"] == 1

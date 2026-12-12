@@ -1129,7 +1129,14 @@ async def music_websocket_endpoint(
     # Main WebSocket loop
     try:
         while True:
-            msg = await websocket.receive_json()
+            try:
+                msg = await websocket.receive_json()
+            except (ValueError, UnicodeError, KeyError):
+                await websocket.send_json({"type": "error", "code": "INVALID_FRAME"})
+                continue
+            if not isinstance(msg, dict):
+                await websocket.send_json({"type": "error", "code": "INVALID_FRAME"})
+                continue
             msg_type = msg.get("type")
 
             if msg_type == "ping":
@@ -1176,7 +1183,11 @@ async def music_websocket_endpoint(
                     report_data["position_ms"] = existing_row.position_ms
 
                 report_data["device_id"] = norm_target
-                req = CarStatusReportRequest(**report_data)
+                try:
+                    req = CarStatusReportRequest(**report_data)
+                except ValueError:
+                    await websocket.send_json({"type": "error", "code": "INVALID_STATUS"})
+                    continue
                 saved_row = save_or_update_car_status(db, req, default_device_id=norm_target)
                 resp = car_status_to_response(saved_row)
                 await ws_manager.broadcast_status(resp.model_dump(), device_id=norm_target)
@@ -1285,5 +1296,10 @@ async def music_websocket_endpoint(
     except WebSocketDisconnect:
         await ws_manager.disconnect(websocket)
     except Exception as e:
-        logger.warning(f"WebSocket session error: {e}")
-        await ws_manager.disconnect(websocket)
+        logger.warning("WebSocket session error: %s", type(e).__name__)
+        try:
+            await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
+        except (RuntimeError, WebSocketDisconnect):
+            pass
+        finally:
+            await ws_manager.disconnect(websocket)

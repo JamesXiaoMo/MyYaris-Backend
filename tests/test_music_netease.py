@@ -302,7 +302,7 @@ def test_is_valid_audio_magic_validation():
     assert is_valid_audio_magic(b"abc") is False
 
 
-def test_stream_head_method_support(client, db_session):
+def test_stream_head_method_support(client, db_session, car_headers):
     test_song_id = 88776655
     cached_path = Path(settings.MEDIA_CACHE_DIR) / f"netease_{test_song_id}.mp3"
     cached_path.parent.mkdir(parents=True, exist_ok=True)
@@ -338,7 +338,7 @@ def test_stream_head_method_support(client, db_session):
         assert len(head_range_resp.content) == 0
 
         # 3. HEAD request on /api/v1/music/stream/{track_id}
-        track_head_resp = client.head(f"/api/v1/music/stream/netease_{test_song_id}")
+        track_head_resp = client.head(f"/api/v1/music/stream/netease_{test_song_id}", headers=car_headers)
         assert track_head_resp.status_code == 200
         assert track_head_resp.headers.get("Accept-Ranges") == "bytes"
         assert len(track_head_resp.content) == 0

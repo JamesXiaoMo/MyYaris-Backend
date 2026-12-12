@@ -336,18 +336,19 @@ def upload_vehicle_telemetry(
     row.obd_updated_at = ts
     row.updated_at = utc_now()
 
+    measured_fuel = bool({"fuel_level_liters", "fuel_level_percent"} & updated_fields.keys())
     log_entry = ObdTelemetryLog(
         device_id=norm_device,
         recorded_at=ts,
-        fuel_level_liters=row.fuel_level_liters,
-        fuel_level_percent=row.fuel_level_percent,
+        fuel_level_liters=row.fuel_level_liters if measured_fuel and not moving_sample else None,
+        fuel_level_percent=row.fuel_level_percent if measured_fuel and not moving_sample else None,
         estimated_range_km=row.estimated_range_km,
         total_odometer_km=row.total_odometer_km,
         battery_soc=row.battery_soc,
         battery_voltage=row.battery_voltage,
         battery_power_kw=row.battery_power_kw,
         aux_12v_voltage=row.aux_12v_voltage,
-        speed_kmh=row.speed_kmh,
+        speed_kmh=payload.speed_kmh,
         engine_rpm=row.engine_rpm,
         coolant_temp=row.coolant_temp,
         ambient_air_temp=row.ambient_air_temp,
@@ -462,6 +463,7 @@ def get_vehicle_fuel_history(
             ObdTelemetryLog.fuel_level_liters,
             ObdTelemetryLog.fuel_level_percent,
             ObdTelemetryLog.speed_kmh,
+            ObdTelemetryLog.payload_json,
         )
         .filter(
             ObdTelemetryLog.device_id == norm_device,
@@ -478,7 +480,17 @@ def get_vehicle_fuel_history(
     jst = timezone(timedelta(hours=9))
     stationary_buckets: Dict[str, List[Tuple[datetime, float, float]]] = {}
     unknown_speed_buckets: Dict[str, List[Tuple[datetime, float, float]]] = {}
-    for rec_at, liters, pct, speed_kmh in rows:
+    for rec_at, liters, pct, speed_kmh, raw_payload in rows:
+        if raw_payload:
+            try:
+                recorded_fields = json.loads(raw_payload)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(recorded_fields, dict) or not (
+                {"fuel_level_liters", "fuel_level_percent"} & recorded_fields.keys()
+            ):
+                continue
+            speed_kmh = recorded_fields.get("speed_kmh")
         if rec_at is None or liters is None or liters < 0 or liters > 45.0:
             continue
         if speed_kmh is not None and float(speed_kmh) > 0.5:
